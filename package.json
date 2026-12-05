@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "vite build"
+    "build": "vite build",
+    "test:smoke": "esbuild scripts/smoke.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/smoke.mjs && node node_modules/.cache/smoke.mjs",
+    "test:integration": "esbuild scripts/integration.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/integration.mjs && node node_modules/.cache/integration.mjs",
+    "test:ambiguity": "esbuild scripts/ambiguity.ts --bundle --platform=node --format=esm --outfile=node_modules/.cache/ambiguity.mjs && node node_modules/.cache/ambiguity.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

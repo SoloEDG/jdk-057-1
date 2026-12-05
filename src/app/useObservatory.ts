@@ -1,82 +1,151 @@
 import { useMemo, useState } from "react";
 import type {
-  Candidate,
-  Filter,
   LogEntry,
   Observation,
   Pointing,
-  Receiver,
+  PulseEvent,
+  SurveyConfig,
   Verdict,
 } from "../shared/document";
 import { budgetSeconds } from "../shared/document";
+import { dmRange } from "../shared/frequency";
 import { capture } from "../features/tuning";
-import { averageSpectrum } from "../features/filtering";
-import { findCandidates, judge } from "../features/analysis";
+import { analyzeObservation, judge } from "../features/analysis";
 import { appendLog } from "../features/log";
+import { defaultConfig, sanitizeGaps } from "../features/survey";
+
+const claimCost = 8;
+
+export type Analysis = {
+  events: PulseEvent[];
+  matrix: ReturnType<typeof analyzeObservation>["matrix"];
+};
+
 export function useObservatory() {
   const [pointing, setPointing] = useState<Pointing>({ ra: 192, dec: 24 });
-  const [receiver, setReceiver] = useState<Receiver>({ center: 1420, span: 2, gain: 1 });
-  const [filter, setFilter] = useState<Filter>({ smooth: 0, notch: false, threshold: 1.4 });
+  const [config, setConfig] = useState<SurveyConfig>(defaultConfig);
   const [elapsed, setElapsed] = useState(0);
   const [observations, setObservations] = useState<Observation[]>([]);
-  const [selected, setSelected] = useState<Observation>();
+  const [selectedId, setSelectedId] = useState<string>();
+  const [selectedEventId, setSelectedEventId] = useState<string>();
   const [entries, setEntries] = useState<LogEntry[]>([]);
-  const [claims, setClaims] = useState<string[]>([]);
+  const [claimedKeys, setClaimedKeys] = useState<Set<string>>(new Set());
   const [score, setScore] = useState(0);
-  const bins = useMemo(
-    () => (selected ? averageSpectrum(selected, filter) : []),
-    [selected, filter],
+
+  const selected = observations.find((observation) => observation.id === selectedId);
+  const blockSeconds = Math.max(1, Math.round(config.window * config.windows));
+
+  const analysis: Analysis | undefined = useMemo(() => {
+    if (!selected) return undefined;
+    const result = analyzeObservation(selected, selected.config.smooth);
+    return { events: result.events, matrix: result.matrix };
+  }, [selected]);
+
+  const events = useMemo(
+    () =>
+      (analysis?.events ?? []).filter((event) => event.evidence >= selected?.config.threshold!),
+    [analysis, selected],
   );
-  const candidates = selected ? findCandidates(bins, selected, filter.threshold) : [];
+
+  function updateConfig(next: SurveyConfig) {
+    setConfig({ ...next, gaps: sanitizeGaps(next) });
+  }
+
   function observe() {
-    if (elapsed + 4 > budgetSeconds) return;
-    const observation = capture(pointing, receiver, elapsed);
-    setElapsed((value) => value + 4);
+    const safeConfig = { ...config, gaps: sanitizeGaps(config) };
+    const cost = Math.max(1, Math.round(safeConfig.window * safeConfig.windows));
+    if (elapsed + cost > budgetSeconds) return;
+    const observation = capture(pointing, safeConfig, elapsed);
+    const range = dmRange(safeConfig);
+    setElapsed((value) => value + cost);
     setObservations((previous) => [...previous, observation]);
-    setSelected(observation);
+    setSelectedId(observation.id);
+    setSelectedEventId(undefined);
     setEntries((previous) =>
       appendLog(
         previous,
-        `积分 4 s · RA ${pointing.ra}° / DEC ${pointing.dec}° · ${receiver.center.toFixed(2)} MHz`,
-        observation.end,
-        { observation },
+        `积分 ${cost} s · RA ${pointing.ra}° / DEC ${pointing.dec}° · ${safeConfig.channels} 通道 × ${safeConfig.windows} 窗（${safeConfig.window * 1000} ms）· 缺测 ${safeConfig.gaps.length} 段`,
+        elapsed + cost,
+        {
+          result: "info",
+          observationId: observation.id,
+          data: {
+            feasibleDm: range,
+            gaps: safeConfig.gaps,
+            noiseError: safeConfig.noiseError,
+            observationId: observation.id,
+          },
+        },
       ),
     );
   }
-  function claim(candidate: Candidate, verdict: Verdict) {
-    if (!selected || elapsed + 8 > budgetSeconds) return;
-    const key = selected.id + "/" + candidate.index;
-    if (claims.includes(key)) return;
-    const correct = judge(selected, candidate.frequency, verdict);
-    setClaims((previous) => [...previous, key]);
-    setElapsed((value) => value + 8);
-    setScore((value) => value + (correct ? 10 : -5));
+
+  function review(observationId: string) {
+    setSelectedId(observationId);
+    setSelectedEventId(undefined);
+  }
+
+  function claim(event: PulseEvent, verdict: Verdict) {
+    if (!selected || elapsed + claimCost > budgetSeconds) return;
+    const key = `${selected.id}/${event.id}`;
+    if (claimedKeys.has(key)) return;
+    // 无法区分或地面干扰事件不允许消耗天体确定识别：面板按钮已禁用，这里再兜底
+    if (verdict === "celestial" && (event.status !== "confirmed" || event.terrestrial)) return;
+
+    const best = event.hypotheses[0];
+    const result = judge(selected, best.dm, best.period, verdict);
+    setClaimedKeys((previous) => new Set(previous).add(key));
+    setElapsed((value) => value + claimCost);
+    setScore((value) => value + (result.correct ? 10 : -5));
     setEntries((previous) =>
       appendLog(
         previous,
-        `${candidate.frequency.toFixed(4)} MHz 判为${verdict === "celestial" ? "天体" : "地面"}，${correct ? "验证正确 +10" : "判断有误 -5"}，复核占用 8 s`,
-        elapsed + 8,
-        { result: correct ? "correct" : "wrong", observation: selected },
+        `${verdict === "celestial" ? "确认天体脉冲" : "标记地面干扰"} · DM ${best.dm} / 周期 ${
+          best.period === 0 ? "单发" : `${best.period}s`
+        } · ${result.reason} ${result.correct ? "+10" : "-5"}，复核占用 ${claimCost} s`,
+        elapsed + claimCost,
+        {
+          result: result.correct ? "correct" : "wrong",
+          observationId: selected.id,
+          eventId: event.id,
+          data: {
+            dm: best.dm,
+            period: best.period,
+            verdict,
+            feasibleDm: dmRange(selected.config),
+            holdout: best.holdout,
+            truth: {
+              matchedSource: result.matchedSource,
+              truthDm: result.truthDm,
+              truthPeriod: result.truthPeriod,
+            },
+          },
+        },
       ),
     );
   }
+
   return {
     pointing,
     setPointing,
-    receiver,
-    setReceiver,
-    filter,
-    setFilter,
+    config,
+    updateConfig,
     elapsed,
+    blockSeconds,
     observations,
     selected,
-    setSelected,
+    selectedId,
+    selectedEventId,
+    setSelectedEventId,
     entries,
+    claimedKeys,
     score,
-    bins,
-    candidates,
+    events,
+    matrix: analysis?.matrix ?? [],
     observe,
+    review,
     claim,
+    claimCost,
     remaining: budgetSeconds - elapsed,
   };
 }

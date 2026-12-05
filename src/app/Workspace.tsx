@@ -1,24 +1,20 @@
 import { useObservatory } from "./useObservatory";
 import { SkyCanvas, ScanPanel } from "../features/scan";
-import { TuningPanel } from "../features/tuning";
-import { FilterPanel } from "../features/filtering";
+import { SurveyPanel } from "../features/survey";
 import { AnalysisPanel, Waterfall } from "../features/analysis";
 import { LogPanel } from "../features/log";
+
 export function Workspace() {
   const radio = useObservatory();
-  const selectedReceiver = radio.selected?.receiver;
-  const visible = radio.observations.filter(
-    (observation) =>
-      observation.receiver.center === selectedReceiver?.center &&
-      observation.receiver.span === selectedReceiver?.span,
-  );
+  const selectedEvent = radio.events.find((event) => event.id === radio.selectedEventId);
+
   return (
     <div className="radio-app">
       <header>
         <div>
-          <span className="eyebrow">DEEP FIELD / RADIO SEARCH</span>
+          <span className="eyebrow">WIDE-BAND / DISPERSION SEARCH</span>
           <h1>
-            深空来信 <span>射电信号搜寻游戏</span>
+            深空来信 <span>星际色散短脉冲搜寻</span>
           </h1>
         </div>
         <div className="radio-budget">
@@ -34,9 +30,9 @@ export function Workspace() {
             update={radio.setPointing}
             observe={radio.observe}
             remaining={radio.remaining}
+            blockSeconds={radio.blockSeconds}
           />
-          <TuningPanel receiver={radio.receiver} update={radio.setReceiver} />
-          <FilterPanel filter={radio.filter} update={radio.setFilter} />
+          <SurveyPanel config={radio.config} update={radio.updateConfig} remaining={radio.remaining} />
         </aside>
         <div className="radio-center">
           <section className="sky-panel">
@@ -47,30 +43,52 @@ export function Workspace() {
           </section>
           <section className="waterfall-panel">
             <h2>
-              连续观测{" "}
+              原始时间-频率立方体
               <span>
-                {selectedReceiver
-                  ? `${(selectedReceiver.center - selectedReceiver.span / 2).toFixed(2)}–${(selectedReceiver.center + selectedReceiver.span / 2).toFixed(2)} MHz`
-                  : "频谱瀑布"}
+                {radio.selected
+                  ? `${(
+                      radio.selected.config.receiver.center -
+                      radio.selected.config.receiver.span / 2
+                    ).toFixed(0)}–${(
+                      radio.selected.config.receiver.center +
+                      radio.selected.config.receiver.span / 2
+                    ).toFixed(0)} MHz · ${radio.selected.channels.length} 通道`
+                  : "等待积分观测"}
               </span>
             </h2>
-            <Waterfall observations={visible} filter={radio.filter} />
-            <p>向下为观测先后；保留同带宽历史，指向变化可由日志核对。</p>
+            <Waterfall
+              observation={radio.selected}
+              matrix={radio.matrix}
+              selectedEvent={selectedEvent}
+            />
           </section>
           <AnalysisPanel
             observation={radio.selected}
-            bins={radio.bins}
-            candidates={radio.candidates}
+            events={radio.events}
+            selectedEventId={radio.selectedEventId}
+            selectEvent={radio.setSelectedEventId}
             claim={radio.claim}
+            claimCost={radio.claimCost}
             remaining={radio.remaining}
+            claimedKeys={radio.claimedKeys}
           />
         </div>
         <aside>
-          <LogPanel entries={radio.entries} review={radio.setSelected} />
+          <LogPanel
+            entries={radio.entries}
+            observations={radio.observations}
+            review={radio.review}
+          />
           <section>
-            <h2>观测任务</h2>
-            <p>先连续观测，再改变指向和过滤条件。天体脉冲随时间变化，地面载波会出现在多个天区。</p>
-            <p>本地合成信号。每次积分消耗 4 秒，判断复核消耗 8 秒。</p>
+            <h2>搜寻任务</h2>
+            <p>
+              星际色散让低频通道晚到。在允许的 DM 范围内调整对齐，把各通道亮带对回同一次发射；
+              低频拖尾可能跨过相邻脉冲，中段缺测会让两种 DM/周期组合同时成立。
+            </p>
+            <p>
+              只有留一频段核对通过且解释唯一时才能确认；无法区分的事件不会消耗确定识别。
+              每次积分按块耗时，确认复核占用 {radio.claimCost} 秒。
+            </p>
           </section>
         </aside>
       </main>

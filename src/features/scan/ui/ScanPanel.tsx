@@ -5,11 +5,13 @@ export function ScanPanel({
   update,
   observe,
   remaining,
+  blockSeconds,
 }: {
   pointing: Pointing;
   update: (pointing: Pointing) => void;
   observe: () => void;
   remaining: number;
+  blockSeconds: number;
 }) {
   return (
     <section>
@@ -43,8 +45,8 @@ export function ScanPanel({
           onChange={(event) => update({ ...pointing, dec: +event.target.value })}
         />
       </label>
-      <button className="primary full" disabled={remaining < 4} onClick={observe}>
-        积分观测 4 s
+      <button className="primary full" disabled={remaining < blockSeconds} onClick={observe}>
+        积分观测 {blockSeconds} s
       </button>
     </section>
   );
